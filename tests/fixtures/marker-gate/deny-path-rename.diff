@@ -1,0 +1,5 @@
+# expect: {{marker}}
+diff --git a/notes/old.md b/{{marker}}
+similarity index 100%
+rename from notes/old.md
+rename to {{marker}}

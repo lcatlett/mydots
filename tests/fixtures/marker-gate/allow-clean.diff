@@ -1,0 +1,8 @@
+diff --git a/notes/todo.md b/notes/todo.md
+index 1111111..2222222 100644
+--- a/notes/todo.md
++++ b/notes/todo.md
+@@ -1 +1,2 @@
+-# Todo
++# Todo list
++nothing private here

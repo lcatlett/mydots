@@ -1,0 +1,8 @@
+diff --git a/{{marker}} b/{{marker}}
+deleted file mode 100644
+index 6666666..0000000
+--- a/{{marker}}
++++ /dev/null
+@@ -1,2 +0,0 @@
+-line one
+-{{marker}}

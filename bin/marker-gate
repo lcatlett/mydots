@@ -1,0 +1,432 @@
+#!/usr/bin/env -S mise exec --no-deps python@3.13 -- python
+r"""Refuse private-engagement markers before they reach this public repository.
+
+The markers themselves are private, so they are never stored here: they live in
+a patterns file outside the repository (default
+$XDG_CONFIG_HOME/marker-gate/patterns.toml, falling back to
+~/.config/marker-gate/patterns.toml). The gate fails closed when that file is
+missing; a machine with nothing to guard keeps an empty file on purpose.
+
+Patterns file (TOML puts `allow` inside the preceding table unless it comes
+before the first [[pattern]]):
+
+    allow = [
+      { path = "docs/ids.md", pattern = "ticket-id", reason = "documents the id format" },
+    ]
+
+    [[pattern]]
+    id = "ticket-id"                   # named in every report line
+    regex = '\bzq-[a-z0-9]{3,}\b'      # Python re syntax; (?i) for case-insensitive
+    sample = "zq-abc"                  # must match regex, checked on every load
+    where = ["content", "path"]        # optional, default both
+
+One allow entry per legitimate mention: an exact repository path, the id of the
+one pattern it exempts, and the reason it is allowed. All three are required.
+Allow entries exempt file paths and file content only; a marker in a commit
+message or a pushed branch name has to be removed instead.
+
+Commands (exit 0 clean, 1 markers found, 2 configuration or git error):
+
+    staged     added lines and paths in the index (pre-commit)
+    push       every commit prek reports as being pushed, plus the
+               remote branch name (pre-push)
+    diff       a unified `git diff` read from a file or stdin
+    tree       every tracked path and line at a revision (default HEAD)
+    history    every commit reachable from the given revisions
+               (default: all branches, remote branches and tags;
+               pass revisions after --, e.g. `history -- master`)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+WHERE = frozenset({"content", "path"})
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+COMMIT_MARK = "\x00commit "
+GIT_DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "-U0")
+
+
+class GateError(Exception):
+    """Configuration or git failure; the gate cannot decide, so it refuses."""
+
+
+@dataclass(frozen=True)
+class Pattern:
+    id: str
+    regex: re.Pattern[str]
+    where: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Patterns:
+    source: Path
+    patterns: tuple[Pattern, ...]
+    allowed: frozenset[tuple[str, str]]
+
+    def hits(self, text: str, where: str, path: str | None) -> Iterator[tuple[str, str]]:
+        for pattern in self.patterns:
+            if where not in pattern.where:
+                continue
+            if path is not None and (path, pattern.id) in self.allowed:
+                continue
+            for match in pattern.regex.finditer(text):
+                yield pattern.id, match.group(0)
+
+
+@dataclass(frozen=True)
+class Hit:
+    location: str
+    pattern: str
+    match: str
+
+    def __str__(self) -> str:
+        return f"{self.location}: {self.pattern}: {self.match}"
+
+
+def default_patterns_path() -> Path:
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config_home) / "marker-gate" / "patterns.toml"
+
+
+def load_patterns(path: Path) -> Patterns:
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except FileNotFoundError:
+        raise GateError(
+            f"patterns file not found: {path}\n"
+            "Create it (an empty file is a deliberate 'nothing to guard here') "
+            "or pass --patterns."
+        ) from None
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise GateError(f"cannot read patterns file {path}: {error}") from None
+
+    unknown_keys = set(data) - {"pattern", "allow"}
+    if unknown_keys:
+        raise GateError(f"{path}: unknown top-level keys {sorted(unknown_keys)}")
+
+    patterns: list[Pattern] = []
+    for index, entry in enumerate(data.get("pattern", [])):
+        patterns.append(parse_pattern(path, index, entry))
+    ids = [pattern.id for pattern in patterns]
+    duplicates = sorted({pattern_id for pattern_id in ids if ids.count(pattern_id) > 1})
+    if duplicates:
+        raise GateError(f"{path}: duplicate pattern ids {duplicates}")
+
+    allowed: set[tuple[str, str]] = set()
+    for index, entry in enumerate(data.get("allow", [])):
+        allowed.add(parse_allow(path, index, entry, set(ids)))
+
+    return Patterns(path, tuple(patterns), frozenset(allowed))
+
+
+def require_string(path: Path, where: str, entry: dict[str, Any], key: str) -> str:
+    value = entry.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise GateError(f"{path}: {where} needs a non-empty string '{key}'")
+    return value
+
+
+def parse_pattern(path: Path, index: int, entry: Any) -> Pattern:
+    label = f"pattern #{index + 1}"
+    if not isinstance(entry, dict):
+        raise GateError(f"{path}: {label} must be a table")
+    unknown_keys = set(entry) - {"id", "regex", "sample", "where"}
+    if unknown_keys:
+        raise GateError(f"{path}: {label} has unknown keys {sorted(unknown_keys)}")
+
+    pattern_id = require_string(path, label, entry, "id")
+    label = f"pattern '{pattern_id}'"
+    try:
+        regex = re.compile(require_string(path, label, entry, "regex"))
+    except re.error as error:
+        raise GateError(f"{path}: {label} regex does not compile: {error}") from None
+    if not regex.search(require_string(path, label, entry, "sample")):
+        raise GateError(f"{path}: {label} regex does not match its own sample")
+
+    where = entry.get("where", sorted(WHERE))
+    if (
+        not isinstance(where, list)
+        or not where
+        or not all(isinstance(item, str) for item in where)
+        or not set(where) <= WHERE
+    ):
+        raise GateError(f"{path}: {label} 'where' must be a non-empty subset of {sorted(WHERE)}")
+
+    return Pattern(pattern_id, regex, frozenset(where))
+
+
+def parse_allow(path: Path, index: int, entry: Any, ids: set[str]) -> tuple[str, str]:
+    label = f"allow #{index + 1}"
+    if not isinstance(entry, dict):
+        raise GateError(f"{path}: {label} must be a table")
+    unknown_keys = set(entry) - {"path", "pattern", "reason"}
+    if unknown_keys:
+        raise GateError(f"{path}: {label} has unknown keys {sorted(unknown_keys)}")
+    allowed_path = require_string(path, label, entry, "path")
+    pattern_id = require_string(path, label, entry, "pattern")
+    require_string(path, label, entry, "reason")
+    if pattern_id not in ids:
+        raise GateError(f"{path}: {label} names unknown pattern '{pattern_id}'")
+    return allowed_path, pattern_id
+
+
+def git(*args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if result.returncode != 0:
+        raise GateError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def unquote_path(raw: str) -> str:
+    """Undo git's C-style quoting, which quotePath=false still applies to odd bytes."""
+    if not (raw.startswith('"') and raw.endswith('"')):
+        return raw
+    data = raw[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+    return data.encode("latin-1", "replace").decode("utf-8", "replace")
+
+
+def header_path(header: str) -> str:
+    """The b/ side of `diff --git a/X b/X`; renames and copies override it later."""
+    rest = header[len("diff --git ") :]
+    if rest.startswith('"'):
+        end = rest.index('"', 1)
+        rest = rest[end + 2 :] if rest[end + 1 : end + 2] == " " else rest
+    else:
+        half = (len(rest) - 1) // 2
+        rest = rest[half + 1 :]
+    return unquote_path(rest)[2:]
+
+
+def scan_patch(lines: Iterable[str], patterns: Patterns, prefix: str = "") -> Iterator[Hit]:
+    """Report markers in added lines and in the paths of every file that survives the change."""
+    path: str | None = None
+    deleted = False
+    old_left = new_left = 0
+    line_number = 0
+
+    def finish_file() -> Iterator[Hit]:
+        if path is not None and not deleted:
+            for pattern_id, match in patterns.hits(path, "path", path):
+                yield Hit(f"{prefix}{path}", f"{pattern_id} (path)", match)
+
+    for raw in lines:
+        line = raw.rstrip("\n")
+        if old_left > 0 or new_left > 0:
+            marker, body = line[:1], line[1:]
+            if marker == "+":
+                for pattern_id, match in patterns.hits(body, "content", path):
+                    yield Hit(f"{prefix}{path}:{line_number}", pattern_id, match)
+                line_number += 1
+                new_left -= 1
+            elif marker == "-":
+                old_left -= 1
+            elif marker in (" ", ""):
+                line_number += 1
+                old_left -= 1
+                new_left -= 1
+            continue
+
+        if line.startswith("diff --git "):
+            yield from finish_file()
+            path, deleted = header_path(line), False
+        elif line.startswith("deleted file mode"):
+            deleted = True
+        elif line.startswith(("rename to ", "copy to ")):
+            path = unquote_path(line.split(" ", 2)[2])
+        elif line.startswith("+++ ") and line != "+++ /dev/null":
+            path = unquote_path(line[4:].rstrip("\t"))[2:]
+        elif hunk := HUNK.match(line):
+            old_left = int(hunk.group(1) or 1)
+            line_number = int(hunk.group(2))
+            new_left = int(hunk.group(3) or 1)
+
+    yield from finish_file()
+
+
+def scan_message(sha: str, message: str, patterns: Patterns) -> Iterator[Hit]:
+    for number, line in enumerate(message.splitlines(), start=1):
+        for pattern_id, match in patterns.hits(line, "content", None):
+            yield Hit(f"{sha[:12]} message:{number}", pattern_id, match)
+
+
+def scan_commits(revisions: list[str], patterns: Patterns) -> Iterator[Hit]:
+    """Every commit's own diff, so content added then removed later is still caught."""
+    messages = git("log", "-z", "--format=%H%n%B", *revisions, "--")
+    for record in filter(None, messages.split("\x00")):
+        sha, _, message = record.partition("\n")
+        yield from scan_message(sha, message, patterns)
+
+    process = subprocess.Popen(
+        [
+            "git",
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "--format=%x00commit %H",
+            "-p",
+            "--diff-merges=first-parent",
+            *GIT_DIFF_OPTIONS,
+            *revisions,
+            "--",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert process.stdout is not None and process.stderr is not None
+    for sha, patch in split_commits(process.stdout):
+        yield from scan_patch(patch, patterns, prefix=f"{sha[:12]} ")
+    stderr = process.stderr.read()
+    if process.wait() != 0:
+        raise GateError(f"git log failed: {stderr.strip()}")
+
+
+def split_commits(lines: Iterable[str]) -> Iterator[tuple[str, list[str]]]:
+    sha: str | None = None
+    patch: list[str] = []
+    for line in lines:
+        if line.startswith(COMMIT_MARK):
+            if sha is not None:
+                yield sha, patch
+            sha, patch = line[len(COMMIT_MARK) :].strip(), []
+        else:
+            patch.append(line)
+    if sha is not None:
+        yield sha, patch
+
+
+def scan_tree(revision: str, patterns: Patterns) -> Iterator[Hit]:
+    entries = git("ls-tree", "-r", "-z", "--full-tree", revision)
+    blobs: list[tuple[str, str]] = []
+    for entry in filter(None, entries.split("\x00")):
+        meta, _, path = entry.partition("\t")
+        _, kind, sha = meta.split()
+        for pattern_id, match in patterns.hits(path, "path", path):
+            yield Hit(path, f"{pattern_id} (path)", match)
+        if kind == "blob":
+            blobs.append((path, sha))
+
+    batch = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        input="".join(f"{sha}\n" for _, sha in blobs).encode(),
+        capture_output=True,
+        check=False,
+    )
+    if batch.returncode != 0:
+        raise GateError(f"git cat-file failed: {batch.stderr.decode(errors='replace').strip()}")
+    output, offset = batch.stdout, 0
+    for path, _ in blobs:
+        header_end = output.index(b"\n", offset)
+        size = int(output[offset:header_end].split()[2])
+        content = output[header_end + 1 : header_end + 1 + size]
+        offset = header_end + 1 + size + 1
+        if b"\x00" in content[:8000]:
+            continue
+        text = content.decode("utf-8", "replace")
+        for number, line in enumerate(text.splitlines(), start=1):
+            for pattern_id, match in patterns.hits(line, "content", path):
+                yield Hit(f"{path}:{number}", pattern_id, match)
+
+
+def scan_push(patterns: Patterns) -> Iterator[Hit]:
+    to_ref = os.environ.get("PRE_COMMIT_TO_REF")
+    if not to_ref:
+        raise GateError("push needs PRE_COMMIT_TO_REF; run it from prek's pre-push stage")
+    from_ref = os.environ.get("PRE_COMMIT_FROM_REF")
+    remote_branch = os.environ.get("PRE_COMMIT_REMOTE_BRANCH", "")
+    for pattern_id, match in patterns.hits(remote_branch, "content", None):
+        yield Hit(f"push ref {remote_branch}", pattern_id, match)
+    # Without a FROM_REF the remote has none of this history, so all of it is published.
+    yield from scan_commits([f"{from_ref}..{to_ref}" if from_ref else to_ref], patterns)
+
+
+def report(hits: Iterable[Hit], patterns: Patterns) -> int:
+    count = 0
+    for hit in hits:
+        print(hit)
+        count += 1
+    if count == 0:
+        return 0
+    print(
+        f"marker-gate: refused, {count} private-engagement marker(s) found.\n"
+        "Remove them. If a mention is legitimate, add an allow entry "
+        f"(path, pattern, reason) to {patterns.source}.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--patterns",
+        type=Path,
+        default=None,
+        help=f"patterns file (default {default_patterns_path()})",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("staged", help="scan the index (pre-commit)")
+    subparsers.add_parser("push", help="scan the commits being pushed (pre-push)")
+    diff = subparsers.add_parser("diff", help="scan a unified git diff")
+    diff.add_argument("file", nargs="?", default="-", help="diff file, or - for stdin")
+    tree = subparsers.add_parser("tree", help="scan every tracked file at a revision")
+    tree.add_argument("revision", nargs="?", default="HEAD")
+    history = subparsers.add_parser("history", help="scan every commit")
+    history.add_argument("revisions", nargs="*", default=["--branches", "--remotes", "--tags"])
+    return parser
+
+
+def hits_for(args: argparse.Namespace, patterns: Patterns) -> Iterable[Hit]:
+    match args.command:
+        case "staged":
+            diff = git("diff", "--cached", *GIT_DIFF_OPTIONS)
+            return scan_patch(diff.splitlines(), patterns)
+        case "push":
+            return scan_push(patterns)
+        case "diff":
+            if args.file == "-":
+                return scan_patch(sys.stdin, patterns)
+            text = Path(args.file).read_text(encoding="utf-8", errors="replace")
+            return scan_patch(text.splitlines(), patterns)
+        case "tree":
+            return scan_tree(args.revision, patterns)
+        case "history":
+            return scan_commits(args.revisions, patterns)
+    raise AssertionError(args.command)
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        patterns = load_patterns(args.patterns or default_patterns_path())
+        return report(hits_for(args, patterns), patterns)
+    except (GateError, OSError) as error:
+        print(f"marker-gate: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

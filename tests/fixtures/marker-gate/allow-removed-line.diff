@@ -1,0 +1,7 @@
+diff --git a/notes/todo.md b/notes/todo.md
+index 1111111..2222222 100644
+--- a/notes/todo.md
++++ b/notes/todo.md
+@@ -2 +2 @@
+-follow up on {{marker}} tomorrow
++follow up tomorrow

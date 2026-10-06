@@ -1,0 +1,4 @@
+# expect: {{marker}}
+diff --git a/{{marker}} b/{{marker}}
+old mode 100644
+new mode 100755

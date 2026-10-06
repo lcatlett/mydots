@@ -1,0 +1,9 @@
+# expect: dots/.aliases:4
+diff --git a/dots/.aliases b/dots/.aliases
+index 1111111..2222222 100644
+--- a/dots/.aliases
++++ b/dots/.aliases
+@@ -3 +3,2 @@
+-alias ll='ls -l'
++alias ll='ls -la'
++alias work='cd {{marker}}'

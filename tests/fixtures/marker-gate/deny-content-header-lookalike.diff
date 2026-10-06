@@ -1,0 +1,8 @@
+# expect: README.md:11
+diff --git a/README.md b/README.md
+index 1111111..2222222 100644
+--- a/README.md
++++ b/README.md
+@@ -10,0 +11,2 @@
++++ {{marker}}
++diff --git a/x b/x

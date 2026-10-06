@@ -1,0 +1,24 @@
+# Neutral stand-ins for each class of private marker. The real list lives outside
+# this repository; set MARKER_GATE_TEST_PATTERNS to run the suite against it.
+allow = []
+
+[[pattern]]
+id = "ticket-id"
+regex = '\bzq-[0-9a-z]{3,}(?:\.[0-9]+)*\b'
+sample = "zq-k3v.2.1"
+
+[[pattern]]
+id = "private-path"
+regex = '(?i)projects/example-client\b'
+sample = "~/projects/example-client/notes"
+
+[[pattern]]
+id = "run-records-dir"
+regex = '^run-records/'
+sample = "run-records/run.md"
+where = ["path"]
+
+[[pattern]]
+id = "engagement-term"
+regex = '(?i)\bProject[ _-]?Placeholder\b'
+sample = "project placeholder"

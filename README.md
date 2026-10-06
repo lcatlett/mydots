@@ -125,7 +125,8 @@ Startup target: under 300ms.
 | `mise/config.toml` | Global mise tool versions |
 | `codex/config.toml` | Public canonical Codex configuration |
 | `codex/policy.toml` | Per-server MCP env and header allowlists |
-| `prek.toml` | Repository hooks for TOML, MCP policy, and Gitleaks |
+| `prek.toml` | Repository hooks for TOML, MCP policy, Gitleaks, and the private-marker gate |
+| `bin/marker-gate` | Refuses client and engagement markers on commit and push |
 | `bin/dotfiles` | CLI entry point (`dotfiles help` for commands) |
 
 ### PATH priority
@@ -158,6 +159,11 @@ This repo does **not** contain — and never will contain:
 - **SSH keys** — generate per-machine (`ssh-keygen -t ed25519`)
 - **GPG keys** — generate per-machine (`gpg --full-generate-key`)
 - **secrets** — `dots/.exports` is gitignored; it holds tokens and credentials
+- **client or engagement data** — `bin/marker-gate` refuses it on commit and
+  push. The markers it looks for are private too, so they live outside this
+  repo in `~/.config/marker-gate/patterns.toml`; the gate refuses to run
+  without that file. `prek install` sets up both hooks; `marker-gate --help`
+  documents the file format and its per-mention allowlist.
 
 A template for `.exports` is provided at `dots/.exports.template`. Copy it to
 `dots/.exports` and fill in your values. See [BOOTSTRAP.md](BOOTSTRAP.md) for

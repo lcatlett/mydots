@@ -1,0 +1,5 @@
+# expect: {{marker}}
+diff --git a/{{marker}} b/{{marker}}
+new file mode 100644
+index 0000000..5555555
+Binary files /dev/null and b/{{marker}} differ

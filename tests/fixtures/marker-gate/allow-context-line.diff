@@ -1,0 +1,9 @@
+diff --git a/notes/todo.md b/notes/todo.md
+index 1111111..2222222 100644
+--- a/notes/todo.md
++++ b/notes/todo.md
+@@ -1,3 +1,3 @@
+ # Todo
+-old line
++new line
+ kept {{marker}} context

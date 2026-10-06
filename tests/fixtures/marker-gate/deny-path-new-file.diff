@@ -1,0 +1,8 @@
+# expect: {{marker}}
+diff --git a/{{marker}} b/{{marker}}
+new file mode 100644
+index 0000000..4444444
+--- /dev/null
++++ b/{{marker}}
+@@ -0,0 +1 @@
++clean text
