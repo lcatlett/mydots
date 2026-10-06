@@ -367,6 +367,7 @@ def report(hits: Iterable[Hit], patterns: Patterns) -> int:
         count += 1
     if count == 0:
         return 0
+    sys.stdout.flush()
     print(
         f"marker-gate: refused, {count} private-engagement marker(s) found.\n"
         "Remove them. If a mention is legitimate, add an allow entry "
