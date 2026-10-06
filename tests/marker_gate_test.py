@@ -575,6 +575,12 @@ DELIVERIES = (
         before=lambda test: test.commit_file(".gitattributes", "*.dat binary\n", "attributes"),
         unchecked_at=at("data/notes.dat"),
     ),
+    Delivery(
+        "utf-16-file",
+        lambda test: test.stage("notes.txt", f"clean {test.content}\n".encode("utf-16")),
+        at("notes.txt:1"),
+        unchecked_at=at("notes.txt"),
+    ),
     Delivery("no-final-newline", new_file("notes.md", b"clean\n", None), at("notes.md:2")),
     Delivery("symlink-target", symlink_to_marker, at("link:1")),
     Delivery(
