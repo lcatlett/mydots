@@ -248,6 +248,24 @@ class StagedTest(GitRepoTest):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{self.path}: {self.first('path')['id']} (path)", result.stdout)
 
+    def test_reads_paths_correctly_whatever_the_diff_prefix_config(self) -> None:
+        for setting in ("diff.noprefix", "diff.mnemonicPrefix"):
+            with self.subTest(setting):
+                self.git("config", setting, "true")
+                self.write(self.path, f"{self.content}\n")
+                self.git("add", "--", self.path)
+
+                staged = self.run_in_repo("staged")
+                head = self.git("rev-parse", "HEAD")
+                self.git("commit", "-q", "-m", "hit")
+                history = self.run_in_repo("history", "--", f"{head}..HEAD")
+                self.git("reset", "-q", "--hard", head)
+                self.git("config", "--unset", setting)
+
+                self.assertIn(f"\n{self.path}: ", "\n" + staged.stdout)
+                self.assertIn(f"{self.path}:1: ", staged.stdout)
+                self.assertIn(f" {self.path}:1: ", history.stdout)
+
     def test_passes_clean_change_and_ignores_unstaged_marker(self) -> None:
         self.write("README.md", "still clean\n")
         self.git("add", "README.md")

@@ -30,7 +30,8 @@ Commands (exit 0 clean, 1 markers found, 2 configuration or git error):
     staged     added lines and paths in the index (pre-commit)
     push       every commit prek reports as being pushed, plus the
                remote branch name (pre-push)
-    diff       a unified `git diff` read from a file or stdin
+    diff       a unified `git diff` read from a file or stdin; paths are
+               read as two-character-prefixed, so not diff.noprefix output
     tree       every tracked path and line at a revision (default HEAD)
     history    every commit reachable from the given revisions
                (default: all branches, remote branches and tags;
@@ -53,7 +54,15 @@ from typing import Any
 WHERE = frozenset({"content", "path"})
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 COMMIT_MARK = "\x00commit "
-GIT_DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "-U0")
+GIT_DIFF_OPTIONS = (
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-U0",
+)
 
 
 class GateError(Exception):
