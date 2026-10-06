@@ -1,0 +1,9 @@
+# expect: README.md
+diff --cc README.md
+index 1111111,2222222..3333333
+--- a/README.md
++++ b/README.md
+@@@ -1,1 -1,1 +1,1 @@@
+- main
+ -side
+++resolved

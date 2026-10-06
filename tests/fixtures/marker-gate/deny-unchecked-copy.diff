@@ -1,0 +1,10 @@
+# expect: notes/copy.md
+diff --git a/notes/old.md b/notes/copy.md
+similarity index 90%
+copy from notes/old.md
+copy to notes/copy.md
+index 1111111..2222222 100644
+--- a/notes/old.md
++++ b/notes/copy.md
+@@ -3,0 +4 @@
++appended

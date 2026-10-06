@@ -25,17 +25,31 @@ one pattern it exempts, and the reason it is allowed. All three are required.
 Allow entries exempt file paths and file content only; a marker in a commit
 message or a pushed branch name has to be removed instead.
 
-Commands (exit 0 clean, 1 markers found, 2 configuration or git error):
+Commands (exit 0 clean, 1 markers or unchecked content found, 2 configuration
+or git error):
 
     staged     added lines and paths in the index (pre-commit)
-    push       every commit prek reports as being pushed, plus the
-               remote branch name (pre-push)
+    push       git's pre-push hook: every ref update git lists on stdin,
+               with the commits, annotated tags and remote ref names it
+               would publish
+    install    register `push` with git as this repository's pre-push hook
+               (git 2.54+ config-based hooks)
+    check-install
+               refuse unless git runs `push` before every push; prek's
+               pre-push stage runs this, because prek hands its own hooks
+               only the first ref of a multi-ref push
     diff       a unified `git diff` read from a file or stdin; paths are
-               read as two-character-prefixed, so not diff.noprefix output
+               read as two-character-prefixed, so not diff.noprefix output.
+               Content a diff leaves out (binary, renamed and copied files,
+               submodule summaries, combined merge diffs) is refused as
+               unchecked
     tree       every tracked path and line at a revision (default HEAD)
     history    every commit reachable from the given revisions
                (default: all branches, remote branches and tags;
                pass revisions after --, e.g. `history -- master`)
+
+Lines are what git counts as lines, split on LF only; binary files are read
+as text, so a marker inside them is still found.
 """
 
 from __future__ import annotations
@@ -52,8 +66,25 @@ from pathlib import Path
 from typing import Any
 
 WHERE = frozenset({"content", "path"})
-HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-COMMIT_MARK = "\x00commit "
+HUNK = re.compile(rb"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+COMMIT_MARK = b"\x00commit "
+ZERO_OID = re.compile(r"0+")
+C_ESCAPES = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"f": b"\f",
+    b"n": b"\n",
+    b"r": b"\r",
+    b"t": b"\t",
+    b"v": b"\v",
+}
+UNCHECKED = "content not in diff"
+HOOK_NAME = "marker-gate"
+HOOK_COMMAND = "bin/marker-gate push"
+# Each option pins a part of the output the parser relies on, whatever the
+# user's config says. --no-renames, --text and --submodule=short make git print
+# renamed, copied and binary content as added lines and give submodules a
+# `diff --git` header, instead of summarizing them.
 GIT_DIFF_OPTIONS = (
     "--no-color",
     "--no-ext-diff",
@@ -61,6 +92,9 @@ GIT_DIFF_OPTIONS = (
     "--no-relative",
     "--src-prefix=a/",
     "--dst-prefix=b/",
+    "--no-renames",
+    "--text",
+    "--submodule=short",
     "-U0",
 )
 
@@ -190,78 +224,109 @@ def parse_allow(path: Path, index: int, entry: Any, ids: set[str]) -> tuple[str,
     return allowed_path, pattern_id
 
 
-def git(*args: str) -> str:
-    result = subprocess.run(
+def run_git(*args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
         ["git", "-c", "core.quotePath=false", *args],
+        input=stdin,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         check=False,
     )
+
+
+def git(*args: str, stdin: bytes | None = None) -> bytes:
+    """Raw output: decoding text would turn a lone CR into a line break git never counted."""
+    result = run_git(*args, stdin=stdin)
     if result.returncode != 0:
-        raise GateError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+        stderr = result.stderr.decode("utf-8", "replace").strip()
+        raise GateError(f"git {' '.join(args)} failed: {stderr}")
     return result.stdout
 
 
-def unquote_path(raw: str) -> str:
+def text_lines(data: bytes) -> list[str]:
+    return data.decode("utf-8", "replace").split("\n")
+
+
+def unquote_path(raw: bytes) -> str:
     """Undo git's C-style quoting, which quotePath=false still applies to odd bytes."""
-    if not (raw.startswith('"') and raw.endswith('"')):
-        return raw
-    data = raw[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
-    return data.encode("latin-1", "replace").decode("utf-8", "replace")
+    if len(raw) >= 2 and raw.startswith(b'"') and raw.endswith(b'"'):
+        raw = re.sub(
+            rb"\\([0-7]{3}|.)",
+            lambda escape: (
+                bytes([int(escape[1], 8)])
+                if len(escape[1]) == 3
+                else C_ESCAPES.get(escape[1], escape[1])
+            ),
+            raw[1:-1],
+        )
+    return raw.decode("utf-8", "replace")
 
 
-def header_path(header: str) -> str:
-    """The b/ side of `diff --git a/X b/X`; renames and copies override it later."""
-    rest = header[len("diff --git ") :]
-    if rest.startswith('"'):
-        end = rest.index('"', 1)
-        rest = rest[end + 2 :] if rest[end + 1 : end + 2] == " " else rest
-    else:
-        half = (len(rest) - 1) // 2
-        rest = rest[half + 1 :]
-    return unquote_path(rest)[2:]
+def header_path(header: bytes) -> str:
+    """The b/ side of `diff --git a/X b/X`; renames and copies override it later.
+
+    Both sides name the same path, quoted alike, so the b/ side is the second half.
+    """
+    rest = header[len(b"diff --git ") :]
+    return unquote_path(rest[(len(rest) + 1) // 2 :])[2:]
 
 
-def scan_patch(lines: Iterable[str], patterns: Patterns, prefix: str = "") -> Iterator[Hit]:
-    """Report markers in added lines and in the paths of every file that survives the change."""
+def scan_patch(lines: Iterable[bytes], patterns: Patterns, prefix: str = "") -> Iterator[Hit]:
+    """Report markers in added lines and in the paths of every file that survives the change.
+
+    A file whose new content the patch does not show is reported as unchecked.
+    """
     path: str | None = None
     deleted = False
+    unshown: str | None = None
     old_left = new_left = 0
     line_number = 0
 
     def finish_file() -> Iterator[Hit]:
-        if path is not None and not deleted:
-            for pattern_id, match in patterns.hits(path, "path", path):
-                yield Hit(f"{prefix}{path}", f"{pattern_id} (path)", match)
+        if path is None or deleted:
+            return
+        for pattern_id, match in patterns.hits(path, "path", path):
+            yield Hit(f"{prefix}{path}", f"{pattern_id} (path)", match)
+        if unshown:
+            yield Hit(f"{prefix}{path}", UNCHECKED, unshown)
 
     for raw in lines:
-        line = raw.rstrip("\n")
+        line = raw.removesuffix(b"\n")
         if old_left > 0 or new_left > 0:
-            marker, body = line[:1], line[1:]
-            if marker == "+":
+            marker = line[:1]
+            if marker == b"+":
+                body = line[1:].decode("utf-8", "replace")
                 for pattern_id, match in patterns.hits(body, "content", path):
                     yield Hit(f"{prefix}{path}:{line_number}", pattern_id, match)
                 line_number += 1
                 new_left -= 1
-            elif marker == "-":
+            elif marker == b"-":
                 old_left -= 1
-            elif marker in (" ", ""):
+            elif marker in (b" ", b""):
                 line_number += 1
                 old_left -= 1
                 new_left -= 1
             continue
 
-        if line.startswith("diff --git "):
+        if line.startswith(b"diff --git "):
             yield from finish_file()
-            path, deleted = header_path(line), False
-        elif line.startswith("deleted file mode"):
+            path, deleted, unshown = header_path(line), False, None
+        elif line.startswith((b"diff --cc ", b"diff --combined ")):
+            yield from finish_file()
+            path, deleted = unquote_path(line.split(b" ", 2)[2]), False
+            unshown = "combined merge diff"
+        elif line.startswith(b"Submodule "):
+            yield from finish_file()
+            path, deleted = line[len(b"Submodule ") :].decode("utf-8", "replace"), False
+            unshown = "submodule summary"
+        elif line.startswith(b"deleted file mode"):
             deleted = True
-        elif line.startswith(("rename to ", "copy to ")):
-            path = unquote_path(line.split(" ", 2)[2])
-        elif line.startswith("+++ ") and line != "+++ /dev/null":
-            path = unquote_path(line[4:].rstrip("\t"))[2:]
+        elif line.startswith((b"rename to ", b"copy to ")):
+            path = unquote_path(line.split(b" ", 2)[2])
+            unshown = "renamed or copied"
+        elif line.startswith((b"Binary files ", b"GIT binary patch")):
+            unshown = "binary"
+        elif line.startswith(b"+++ ") and line != b"+++ /dev/null":
+            path = unquote_path(line[4:].rstrip(b"\t"))[2:]
         elif hunk := HUNK.match(line):
             old_left = int(hunk.group(1) or 1)
             line_number = int(hunk.group(2))
@@ -270,18 +335,31 @@ def scan_patch(lines: Iterable[str], patterns: Patterns, prefix: str = "") -> It
     yield from finish_file()
 
 
-def scan_message(sha: str, message: str, patterns: Patterns) -> Iterator[Hit]:
-    for number, line in enumerate(message.splitlines(), start=1):
+def scan_text(location: str, data: bytes, patterns: Patterns) -> Iterator[Hit]:
+    for number, line in enumerate(text_lines(data), start=1):
         for pattern_id, match in patterns.hits(line, "content", None):
-            yield Hit(f"{sha[:12]} message:{number}", pattern_id, match)
+            yield Hit(f"{location}:{number}", pattern_id, match)
 
 
 def scan_commits(revisions: list[str], patterns: Patterns) -> Iterator[Hit]:
     """Every commit's own diff, so content added then removed later is still caught."""
-    messages = git("log", "-z", "--format=%H%n%B", *revisions, "--")
-    for record in filter(None, messages.split("\x00")):
-        sha, _, message = record.partition("\n")
-        yield from scan_message(sha, message, patterns)
+    records = git(
+        "log",
+        "-z",
+        "--no-show-signature",
+        "--format=%H%n%an <%ae>%n%cn <%ce>%n%B",
+        *revisions,
+        "--",
+    )
+    for record in filter(None, records.split(b"\x00")):
+        sha, author, committer, message = record.split(b"\n", 3)
+        commit = sha.decode("ascii")[:12]
+        for role, identity in (("author", author), ("committer", committer)):
+            for pattern_id, match in patterns.hits(
+                identity.decode("utf-8", "replace"), "content", None
+            ):
+                yield Hit(f"{commit} {role}", pattern_id, match)
+        yield from scan_text(f"{commit} message", message, patterns)
 
     process = subprocess.Popen(
         [
@@ -289,6 +367,7 @@ def scan_commits(revisions: list[str], patterns: Patterns) -> Iterator[Hit]:
             "-c",
             "core.quotePath=false",
             "log",
+            "--no-show-signature",
             "--format=%x00commit %H",
             "-p",
             "--diff-merges=first-parent",
@@ -298,26 +377,23 @@ def scan_commits(revisions: list[str], patterns: Patterns) -> Iterator[Hit]:
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
     )
     assert process.stdout is not None and process.stderr is not None
     for sha, patch in split_commits(process.stdout):
         yield from scan_patch(patch, patterns, prefix=f"{sha[:12]} ")
-    stderr = process.stderr.read()
+    stderr = process.stderr.read().decode("utf-8", "replace")
     if process.wait() != 0:
         raise GateError(f"git log failed: {stderr.strip()}")
 
 
-def split_commits(lines: Iterable[str]) -> Iterator[tuple[str, list[str]]]:
+def split_commits(lines: Iterable[bytes]) -> Iterator[tuple[str, list[bytes]]]:
     sha: str | None = None
-    patch: list[str] = []
+    patch: list[bytes] = []
     for line in lines:
         if line.startswith(COMMIT_MARK):
             if sha is not None:
                 yield sha, patch
-            sha, patch = line[len(COMMIT_MARK) :].strip(), []
+            sha, patch = line[len(COMMIT_MARK) :].strip().decode("ascii"), []
         else:
             patch.append(line)
     if sha is not None:
@@ -327,62 +403,117 @@ def split_commits(lines: Iterable[str]) -> Iterator[tuple[str, list[str]]]:
 def scan_tree(revision: str, patterns: Patterns) -> Iterator[Hit]:
     entries = git("ls-tree", "-r", "-z", "--full-tree", revision)
     blobs: list[tuple[str, str]] = []
-    for entry in filter(None, entries.split("\x00")):
-        meta, _, path = entry.partition("\t")
-        _, kind, sha = meta.split()
+    for entry in filter(None, entries.split(b"\x00")):
+        meta, _, raw_path = entry.partition(b"\t")
+        _, kind, sha = meta.decode("ascii").split()
+        path = raw_path.decode("utf-8", "replace")
         for pattern_id, match in patterns.hits(path, "path", path):
             yield Hit(path, f"{pattern_id} (path)", match)
         if kind == "blob":
             blobs.append((path, sha))
 
-    batch = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        input="".join(f"{sha}\n" for _, sha in blobs).encode(),
-        capture_output=True,
-        check=False,
-    )
-    if batch.returncode != 0:
-        raise GateError(f"git cat-file failed: {batch.stderr.decode(errors='replace').strip()}")
-    output, offset = batch.stdout, 0
+    output = git("cat-file", "--batch", stdin="".join(f"{sha}\n" for _, sha in blobs).encode())
+    offset = 0
     for path, _ in blobs:
         header_end = output.index(b"\n", offset)
         size = int(output[offset:header_end].split()[2])
         content = output[header_end + 1 : header_end + 1 + size]
         offset = header_end + 1 + size + 1
-        if b"\x00" in content[:8000]:
-            continue
-        text = content.decode("utf-8", "replace")
-        for number, line in enumerate(text.splitlines(), start=1):
+        for number, line in enumerate(text_lines(content), start=1):
             for pattern_id, match in patterns.hits(line, "content", path):
                 yield Hit(f"{path}:{number}", pattern_id, match)
 
 
-def scan_push(patterns: Patterns) -> Iterator[Hit]:
-    to_ref = os.environ.get("PRE_COMMIT_TO_REF")
-    if not to_ref:
-        raise GateError("push needs PRE_COMMIT_TO_REF; run it from prek's pre-push stage")
-    from_ref = os.environ.get("PRE_COMMIT_FROM_REF")
-    remote_branch = os.environ.get("PRE_COMMIT_REMOTE_BRANCH", "")
-    for pattern_id, match in patterns.hits(remote_branch, "content", None):
-        yield Hit(f"push ref {remote_branch}", pattern_id, match)
-    # Without a FROM_REF the remote has none of this history, so all of it is published.
-    yield from scan_commits([f"{from_ref}..{to_ref}" if from_ref else to_ref], patterns)
+def scan_tag_chain(oid: str, patterns: Patterns) -> Iterator[Hit]:
+    """Tagger and message of an annotated tag, and of any tag it points at."""
+    while git("cat-file", "-t", oid).strip() == b"tag":
+        tag = git("cat-file", "tag", oid)
+        yield from scan_text(f"{oid[:12]} tag", tag, patterns)
+        oid = tag.split(b"\n", 1)[0].removeprefix(b"object ").decode("ascii")
+
+
+def known_commits(oids: list[str]) -> list[str]:
+    """The commits among `oids` that exist here; the rest cannot be excluded from a scan."""
+    batch = git(
+        "cat-file", "--batch-check", stdin="".join(f"{oid}^{{commit}}\n" for oid in oids).encode()
+    )
+    return [fields[0] for fields in map(str.split, text_lines(batch)) if fields[1:2] == ["commit"]]
+
+
+def scan_push(remote: str, updates: bytes, patterns: Patterns) -> Iterator[Hit]:
+    """Every ref update git is about to send, one `<local ref> <local oid>
+    <remote ref> <remote oid>` line each.
+
+    What the remote already has is excluded, as far as this clone knows: the
+    old value of each updated ref and the remote's tracking refs. Anything else
+    reachable from a pushed oid is scanned.
+    """
+    pushed: list[str] = []
+    remote_oids: list[str] = []
+    for update in filter(None, text_lines(updates)):
+        fields = update.rsplit(" ", 3)
+        if len(fields) != 4:
+            raise GateError(f"unreadable pre-push update: {update!r}")
+        _, local_oid, remote_ref, remote_oid = fields
+        if ZERO_OID.fullmatch(local_oid):
+            continue
+        for pattern_id, match in patterns.hits(remote_ref, "content", None):
+            yield Hit(f"push ref {remote_ref}", pattern_id, match)
+        yield from scan_tag_chain(local_oid, patterns)
+        pushed.append(local_oid)
+        if not ZERO_OID.fullmatch(remote_oid):
+            remote_oids.append(remote_oid)
+
+    if pushed:
+        already_there = [*known_commits(remote_oids), f"--remotes={remote}"]
+        yield from scan_commits([*pushed, "--not", *already_there], patterns)
+
+
+def install() -> int:
+    git("config", f"hook.{HOOK_NAME}.command", HOOK_COMMAND)
+    git("config", "--replace-all", f"hook.{HOOK_NAME}.event", "pre-push")
+    git("config", f"hook.{HOOK_NAME}.enabled", "true")
+    check_install()
+    print(f"marker-gate: git runs `{HOOK_COMMAND}` before every push from this repository.")
+    return 0
+
+
+def check_install() -> int:
+    listed = run_git("hook", "list", "-z", "pre-push")
+    command = run_git("config", "--get", f"hook.{HOOK_NAME}.command").stdout.strip()
+    if (
+        listed.returncode != 0
+        or HOOK_NAME.encode() not in listed.stdout.split(b"\x00")
+        or command != HOOK_COMMAND.encode()
+    ):
+        raise GateError(
+            f"git does not run `{HOOK_COMMAND}` before a push, so pushed refs go unchecked.\n"
+            "Run `bin/marker-gate install` (needs git 2.54 or later for config-based hooks)."
+        )
+    return 0
 
 
 def report(hits: Iterable[Hit], patterns: Patterns) -> int:
-    count = 0
+    count = unchecked = 0
     for hit in hits:
         print(hit)
         count += 1
+        unchecked += hit.pattern == UNCHECKED
     if count == 0:
         return 0
     sys.stdout.flush()
     print(
-        f"marker-gate: refused, {count} private-engagement marker(s) found.\n"
-        "Remove them. If a mention is legitimate, add an allow entry "
+        f"marker-gate: refused, {count} finding(s).\n"
+        "Remove the markers. If a mention is legitimate, add an allow entry "
         f"(path, pattern, reason) to {patterns.source}.",
         file=sys.stderr,
     )
+    if unchecked:
+        print(
+            "A diff that leaves content out cannot be checked; scan one made with "
+            "`git diff --text --no-renames --submodule=short` instead.",
+            file=sys.stderr,
+        )
     return 1
 
 
@@ -399,7 +530,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("staged", help="scan the index (pre-commit)")
-    subparsers.add_parser("push", help="scan the commits being pushed (pre-push)")
+    push = subparsers.add_parser("push", help="git pre-push hook: scan every ref update on stdin")
+    push.add_argument("remote", help="remote name, or its URL when pushing to a URL")
+    push.add_argument("url", nargs="?", help="remote URL (unused; git passes it)")
+    subparsers.add_parser("install", help="register `push` as this repository's pre-push hook")
+    subparsers.add_parser("check-install", help="refuse unless git runs `push` before a push")
     diff = subparsers.add_parser("diff", help="scan a unified git diff")
     diff.add_argument("file", nargs="?", default="-", help="diff file, or - for stdin")
     tree = subparsers.add_parser("tree", help="scan every tracked file at a revision")
@@ -412,15 +547,13 @@ def build_parser() -> argparse.ArgumentParser:
 def hits_for(args: argparse.Namespace, patterns: Patterns) -> Iterable[Hit]:
     match args.command:
         case "staged":
-            diff = git("diff", "--cached", *GIT_DIFF_OPTIONS)
-            return scan_patch(diff.splitlines(), patterns)
+            return scan_patch(git("diff", "--cached", *GIT_DIFF_OPTIONS).split(b"\n"), patterns)
         case "push":
-            return scan_push(patterns)
+            return scan_push(args.remote, sys.stdin.buffer.read(), patterns)
         case "diff":
-            if args.file == "-":
-                return scan_patch(sys.stdin, patterns)
-            text = Path(args.file).read_text(encoding="utf-8", errors="replace")
-            return scan_patch(text.splitlines(), patterns)
+            source = sys.stdin.buffer if args.file == "-" else Path(args.file).open("rb")
+            with source:
+                return scan_patch(source.read().split(b"\n"), patterns)
         case "tree":
             return scan_tree(args.revision, patterns)
         case "history":
@@ -431,6 +564,10 @@ def hits_for(args: argparse.Namespace, patterns: Patterns) -> Iterable[Hit]:
 def main() -> int:
     args = build_parser().parse_args()
     try:
+        if args.command == "install":
+            return install()
+        if args.command == "check-install":
+            return check_install()
         patterns = load_patterns(args.patterns or default_patterns_path())
         return report(hits_for(args, patterns), patterns)
     except (GateError, OSError) as error:

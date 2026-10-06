@@ -162,8 +162,12 @@ This repo does **not** contain — and never will contain:
 - **client or engagement data** — `bin/marker-gate` refuses it on commit and
   push. The markers it looks for are private too, so they live outside this
   repo in `~/.config/marker-gate/patterns.toml`; the gate refuses to run
-  without that file. `prek install` sets up both hooks; `marker-gate --help`
-  documents the file format and its per-mention allowlist.
+  without that file. Set it up once per clone with `prek install` and
+  `bin/marker-gate install`: prek runs the commit check, and the second
+  command registers the push check with git directly (git 2.54+), because prek
+  hands a pre-push hook only the first ref of a multi-ref push. Until it is
+  registered, prek refuses every push. `marker-gate --help` documents the file
+  format and its per-mention allowlist.
 
 A template for `.exports` is provided at `dots/.exports.template`. Copy it to
 `dots/.exports` and fill in your values. See [BOOTSTRAP.md](BOOTSTRAP.md) for

@@ -16,6 +16,6 @@ repo = "local"
 hooks = [
   { id = "codex-config-policy", name = "Validate Codex MCP credential policy", entry = "mise exec --no-deps python@3.13 -- python bin/codex-config check --config codex/config.toml --policy codex/policy.toml", language = "system", pass_filenames = false, files = "^(bin/codex-config|codex/.*\\.toml|tests/codex_config_test\\.py|tests/fixtures/codex-config/.*\\.toml)$" },
   { id = "marker-gate", name = "Refuse private-engagement markers in staged changes", entry = "mise exec --no-deps python@3.13 -- python bin/marker-gate staged", language = "system", pass_filenames = false, always_run = true, stages = ["pre-commit"] },
-  { id = "marker-gate-push", name = "Refuse private-engagement markers in pushed commits", entry = "mise exec --no-deps python@3.13 -- python bin/marker-gate push", language = "system", pass_filenames = false, always_run = true, stages = ["pre-push"] },
+  { id = "marker-gate-push", name = "Check git runs the marker gate on every pushed ref", entry = "mise exec --no-deps python@3.13 -- python bin/marker-gate check-install", language = "system", pass_filenames = false, always_run = true, stages = ["pre-push"] },
   { id = "gitleaks", name = "Detect hardcoded secrets", entry = "mise exec --no-deps gitleaks@8.30.1 -- gitleaks git --pre-commit --redact --staged --verbose", language = "system", pass_filenames = false, always_run = true },
 ]

@@ -1,0 +1,5 @@
+# expect: notes/new.md
+diff --git a/notes/old.md b/notes/new.md
+similarity index 100%
+rename from notes/old.md
+rename to notes/new.md
