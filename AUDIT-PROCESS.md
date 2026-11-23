@@ -1,5 +1,13 @@
 # Dotfiles Audit Process
 
+> **Point-in-time document (as of 2026-11-23).** This describes the audit process as it stood when
+> the current audit skill and doc replaced the prior audit runner, which they removed. It will be
+> removed from this repo once the skill specified in
+> `~/dotfiles-audits/audit-automation/dotfiles-audit-skill-spec.md`
+> (rationale: `~/dotfiles-audits/audit-automation/audit-v2-v3-analysis.md`)
+> can be executed, which restores the prior audit runner. References in this file,
+> such as to `BOOTSTRAP.md` (deleted), may be stale.
+
 A recurring audit process for keeping this dotfiles repo healthy, current, and public-ready.
 
 ---
