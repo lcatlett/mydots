@@ -20,8 +20,7 @@ git clone https://github.com/lcatlett/mydots ~/dotfiles
 ```
 
 This installs Homebrew packages, creates symlinks, and installs mise-managed
-tools. See [BOOTSTRAP.md](BOOTSTRAP.md) for the full step-by-step guide
-(secrets setup, macOS defaults, GPG/SSH keys, troubleshooting).
+tools.
 
 ---
 
@@ -160,8 +159,7 @@ This repo does **not** contain — and never will contain:
 - **secrets** — `dots/.exports` is gitignored; it holds tokens and credentials
 
 A template for `.exports` is provided at `dots/.exports.template`. Copy it to
-`dots/.exports` and fill in your values. See [BOOTSTRAP.md](BOOTSTRAP.md) for
-details.
+`dots/.exports` and fill in your values.
 
 ---
 
