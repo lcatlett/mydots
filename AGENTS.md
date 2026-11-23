@@ -22,8 +22,9 @@ Live config files are symlinks into this repo. Editing `~/.zshrc` _is_ editing `
 - `dots/` → `~/` (config files)
 - `bin/` → `~/bin/` (scripts)
 - Managed by `install/symlinks.sh` using `ln -sfv`
+- **Never run `install/symlinks.sh` directly.** Run `dotfiles symlinks` (or `install/install.sh` on a fresh Mac)
 - Adding a new dotfile: add to `dots/`, add `ln -sfv` line in `symlinks.sh`
-- Adding a new script: add to `bin/`, add the script name to the loop in `symlinks.sh`
+- Adding a new script: add an executable file to `bin/`. `symlinks.sh` links every executable in `bin/` automatically, so there is no list to edit
 
 ### `dotfiles` CLI Pattern
 
@@ -96,8 +97,3 @@ Test before committing: `zsh -n` for shell files, `bash -n` for install scripts.
 - Don't source blocking commands in `.zshrc` (gpg, ssh-add are already async)
 - Don't commit secrets — `dots/.gitconfig` had a token removed from history via `git filter-repo`
 - Don't create new files for one-off scripts — add to an existing `bin/` script or function file
-
-<!-- entire-agent:begin -->
-Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
-@.entire/agent-guide.md
-<!-- entire-agent:end -->
