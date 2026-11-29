@@ -31,6 +31,8 @@ alias -g lst='eza --tree --level=2' # sort, descending, NAME && show directory t
 
 alias rm-ds="find . -name .DS_Store -print0 | xargs -0 git rm --ignore-unmatch -f"
 
+# TODO: Add tre aliases, add docs / helper to explain eza + ls options
+
 
 alias flushdns='sudo dscacheutil -flushcache;sudo killall -HUP mDNSResponder;echo "✌️ DNS flushed"'
 alias ip="dig +short myip.opendns.com @resolver1.opendns.com"
@@ -69,4 +71,9 @@ alias nuke-all-containers='docker stop $(docker ps -a -q) && docker rm $(docker 
 alias bat='command bat --theme auto:system --theme-dark default --theme-light GitHub'
 
 alias yolo='claude --dangerously-skip-permissions'
+
+
+alias mu='mise use -g'
+
+alias mx='mise exec --'
 

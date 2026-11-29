@@ -19,8 +19,6 @@ if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init bash
 eval "$(COMPLETE=bash prek)"
 
 
-# Claudia shell helpers (`claudia` from anywhere; `claudia codex|claude|grok|voice` selects a surface)
-[ -f "$HOME/.claudia/shell-init.sh" ] && source "$HOME/.claudia/shell-init.sh"
 
 # dcg: warn if hook was silently removed from Claude Code settings
 if command -v dcg &>/dev/null && command -v jq &>/dev/null; then

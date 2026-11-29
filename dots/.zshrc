@@ -302,5 +302,3 @@ if command -v dcg &>/dev/null && command -v jq &>/dev/null; then
   fi
 fi
 
-# Entire CLI shell completion
-autoload -Uz compinit && compinit && source <(entire completion zsh)
