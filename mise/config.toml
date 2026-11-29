@@ -66,7 +66,6 @@ rust = "latest"
 "pipx:claude-file-recovery" = "latest"
 "pipx:deep-translator" = "latest"
 "pipx:docling" = "latest"
-"pipx:document-folder-structure" = "latest"
 "pipx:httpie" = { version = "latest", uvx_args = "--with httpie-edgegrid" }
 "pipx:hypothesis" = { version = "latest", minimum_release_age = "0d" }
 "pipx:markitdown" = "latest"
@@ -109,7 +108,6 @@ pnpm = "latest"
 "npm:agent-browser" = "latest"
 acli = "latest"
 "pipx:mdformat" = "latest"
-"npm:@vvago/vale" = "latest"
 "npm:llm-wiki-compiler" = "latest"
 fd = "latest"
 "npm:cc-permissions" = "latest"
@@ -135,17 +133,22 @@ fzf = "latest"
 "pypi:deep-translator" = "latest"
 gdu = "latest"
 hunk = "0.24.1"
-"npm:@inkeep/open-knowledge" = "latest"
 "pypi:claude-ctx" = "latest"
 "npm:md4x" = "latest"
 "npm:remend" = "latest"
 "npm:@plannotator/tot" = "latest"
 "npm:@i-xor/lwc" = "latest"
-"npm:@djolex999/vir-cli" = "latest"
 "npm:@opengsd/gsd-graph" = "latest"
-"npm:@tobilu/qmd" = "latest"
-"pypi:semantica" = "latest"
-"pipx:gemini-pro-mcp" = "latest"
+"npm:@tobilu/qmd" = "main"
+"npm:ketch-cli" = "latest"
+"github:h4ckf0r0day/obscura" = { version = "latest", matching = "stealth" }
+"npm:@ejklock/living-docs" = "latest"
+"npm:ai-factory" = "latest"
+"npm:@coldtea/pr-lens-cli" = "latest"
+"npm:@alibaba-group/open-code-review" = "latest"
+"pypi:notebooklm-py" = "latest"
+"npm:drift-watch" = "latest"
+"npm:@kaelio/ktx" = "latest"
 
 [env]
 UV_PYTHON_PREFERENCE = "only-system"
@@ -154,6 +157,22 @@ MISE_NPM_PACKAGE_MANAGER = "npm"
 
 [env._]
 path = "/Users/lcatlett/.local/bin/agentsview"
+
+[hooks]
+# Keep the linked qmd main build (npm:@tobilu/qmd@main -> ~/projects/qmd) current.
+# Runs ~/projects/qmd's `sync` task at most once a day; never fails the install.
+postinstall = """
+[ -n "$QMD_SYNC_RUNNING" ] && exit 0
+state="$HOME/.local/state/qmd-sync"
+mkdir -p "$state"
+[ -n "$(find "$state/stamp" -mtime -1 2>/dev/null)" ] && exit 0
+if QMD_SYNC_RUNNING=1 mise -C "$HOME/projects/qmd" run sync >"$state/last.log" 2>&1; then
+  touch "$state/stamp"
+else
+  echo "qmd sync failed; see $state/last.log" >&2
+fi
+exit 0
+"""
 
 [settings]
 python.uv_venv_auto = "source"

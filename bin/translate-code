@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """
-translate-skills — translate non-English markdown to English in-place.
+translate-code — translate non-English markdown to English in-place.
 
 A general-purpose tool: point it at any repo or directory. It finds markdown
 files containing CJK / Cyrillic / Arabic / Hangul / Kana script, translates
 them to English (including inside ``` code fences), and writes them back.
 
 Usage:
-  translate-skills [path]              translate markdown under path (default: ./)
-  translate-skills --list [path]       report-only: list files that WOULD be
+  translate-code [path]              translate markdown under path (default: ./)
+  translate-code --list [path]       report-only: list files that WOULD be
                                        translated, with sizes and a blast-radius
                                        section flagging fenced command literals
                                        whose translation may break examples
-  translate-skills --dry-run [path]    show per-file segment counts, write nothing
-  translate-skills --jobs N [path]     concurrent files (default 4)
-  translate-skills --force [path]      re-translate even if already stamped
-  translate-skills -q / --quiet        suppress the per-file progress lines
+  translate-code --dry-run [path]    show per-file segment counts, write nothing
+  translate-code --jobs N [path]     concurrent files (default 4)
+  translate-code --force [path]      re-translate even if already stamped
+  translate-code -q / --quiet        suppress the per-file progress lines
 
 Skipped automatically:
   - Intentional locale variants: *.<locale>.md and any path under /<locale>/
@@ -65,7 +65,7 @@ FENCE_RE = re.compile(r"(```[\s\S]*?```)", re.MULTILINE)
 # when quotes happen to span lines.
 RISKY_ARG_RE = re.compile(r'["\']([^"\'\n]*[一-鿿぀-ヿ가-힯][^"\'\n]*)["\']')
 
-STAMP = "<!-- translated-by: translate-skills/v2 -->"
+STAMP = "<!-- translated-by: translate-code/v2 -->"
 
 # Locale tokens that mark a file/path as an *intentional* non-English variant.
 LOCALES = {
@@ -365,7 +365,7 @@ def cmd_translate(root: Path, jobs: int, force: bool, quiet: bool) -> int:
 # --- entry -------------------------------------------------------------------
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="translate-skills", add_help=True,
+    p = argparse.ArgumentParser(prog="translate-code", add_help=True,
                                 description="Translate non-English markdown to English in place.")
     p.add_argument("path", nargs="?", default=".", help="directory to scan (default: .)")
     g = p.add_mutually_exclusive_group()

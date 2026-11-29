@@ -5,3 +5,6 @@
 export PATH="$(brew --prefix)/opt/grep/libexec/gnubin:$PATH"
 
 
+# >>> Miyo CLI >>>
+export PATH="/Users/lcatlett/.miyo/bin:$PATH"
+# <<< Miyo CLI <<<
