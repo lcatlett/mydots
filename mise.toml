@@ -4,3 +4,4 @@ gitleaks = "8.30.1"
 
 prek = "0.4.11"
 python = "3.13"
+"pipx:obsidian-wiki" = "latest"
